@@ -27,22 +27,15 @@ void setup() {
 
   if (cardType == CARD_NONE) {
     Serial.println("No card found");
-  }
-
-  Serial.print("Card type: ");
-
-  if (cardType == CARD_MMC) {
-    Serial.println("MMC");
-  } else if (cardType == CARD_SD) {
-    Serial.println("SD");
-  } else if (cardType == CARD_SDHC) {
-    Serial.println("SDHC");
-  } else {
-    Serial.println("Unknown");
+    return;
   }
 
   uint64_t cardSize = SD.cardSize() >> 20;
   Serial.printf("Card size: %d MiB", cardSize);
+
+  SD.mkdir("/test");
+  File file = SD.open("/test/test.txt", FILE_WRITE);
+  file.print("hello there");
 }
 
 void loop() {
