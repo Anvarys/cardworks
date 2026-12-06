@@ -1,43 +1,102 @@
-#include <Arduino.h>
 #include <M5Cardputer.h>
+#include <EspNumworksComms.h>
 
-const char* menuNames[] = {"Scripts", "Numworks", "Settings", "About"};
-const int menusCount = 4;
-bool connected = false;
-int sel = 0;
+#define DFU_SEND 0x21
+#define DFU_RECEIVE 0xA1
 
-M5Canvas canvas(&M5Cardputer.Display);
+uint8_t currentData[NW_STORAGE_SIZE];
+uint8_t newData[NW_STORAGE_SIZE];
 
-void draw() {
-  canvas.fillSprite(BLACK);
-  canvas.setTextSize(2);
-  for (int i = 0; i < menusCount; i++) {
-    if (i == 1 && !connected) {
-      canvas.setTextColor(DARKGREY);
-    } else {
-      canvas.setTextColor(i == sel ? YELLOW : WHITE);
-    }
-    canvas.setCursor(8, 8 + i * 24);
-    canvas.printf("%s %s", i == sel ? ">" : " ", menuNames[i]);
-  }
-  canvas.pushSprite(0, 0);
-}
+volatile bool connected = false;
+volatile bool ready = false;
 
 void setup() {
-  auto cfg = M5.config();
-  M5Cardputer.begin(cfg, true);
-  canvas.createSprite(M5Cardputer.Display.width(), M5Cardputer.Display.height());
-  draw();
+  delay(2000);
+  usb.onDeviceConnected([](const EspUsbHostDeviceInfo &device) { 
+    connected = true;
+  });
+  usb.onDeviceDisconnected([](const EspUsbHostDeviceInfo &device) {
+    connected = false; ready = false;
+  });
+  delay(2000);
+  usb.begin();
 }
 
+uint64_t lastUSBrestart = 0;
+volatile bool run = true;
+
 void loop() {
-  M5Cardputer.update();
-  if (M5Cardputer.Keyboard.isChange() && M5Cardputer.Keyboard.isPressed()) {
-    auto keys = M5Cardputer.Keyboard.keysState();
-    for (char key : keys.word) {
-      if (key == ';') sel = (sel + menusCount - 1) % menusCount;
-      if (key == '.') sel = (sel + 1) % menusCount;
+  if (connected & !ready) {
+    dfuSendCommand(DFU_CLEARSTATUS);
+    if (!dfuWaitState(DFUSTATE_IDLE)) Serial.println("honestly idk");
+    if (!dfuSetAltInterface(1)) {Serial.println("alt 1 not working"); return;}
+    else {
+      DFU_DEVICE_BLOCK_SIZE = dfuGetDeviceTransferSize();
+      if (DFU_DEVICE_BLOCK_SIZE == 0) {
+        DFU_DEVICE_BLOCK_SIZE = 240;
+      }
+      ready = true;
     }
-    draw();
+  }
+
+  if (!connected && millis() - lastUSBrestart > 3000) {
+    usb.end();
+    usb.begin();
+    lastUSBrestart = millis();
+  }
+  if (ready && run) {
+    run = false;
+
+    if (!nwLocateStorage()) {
+      Serial.println("Unable to locate storage");
+      return;
+    } 
+
+
+    if (!dfuRead(NW_STORAGE_ADDR, currentData, NW_STORAGE_SIZE)) {
+      Serial.println("Reading storage didn't work");
+      return;
+    }
+
+    std::vector<String> scriptContents;
+    std::vector<String> scriptNames;
+    std::vector<uint8_t> scriptParams;
+    size_t got;
+
+    if (!decodeNwScripts(currentData, scriptContents, scriptNames, scriptParams, got)) {
+      Serial.println("Couldn't decode scripts");
+      return;
+    }
+
+    scriptNames.push_back("test.py");
+    scriptParams.push_back(false);
+    scriptContents.push_back("print('hello world, this script was uploaded using numworks-manager-headless')");
+
+    if (!encodeNwScripts(scriptContents, scriptNames, scriptParams, newData, got)) {
+      Serial.println("Couldn't encode scripts");
+      return;
+    }
+
+    if (!dfuWrite(NW_STORAGE_ADDR, newData, NW_STORAGE_SIZE)) {
+      Serial.println("Writing scripts didn't work");
+      return;
+    }
+
+    if (!dfuRead(NW_STORAGE_ADDR, currentData, NW_STORAGE_SIZE)) {
+      Serial.println("Reading scripts after writing didn't work");
+      return;
+    }
+
+    std::vector<String> scriptContents2;
+    std::vector<String> scriptNames2;
+    std::vector<uint8_t> scriptParams2;
+    size_t got2;
+
+    if (!decodeNwScripts(currentData, scriptContents2, scriptNames2, scriptParams2, got2)) {
+      Serial.println("Couldn't decode scripts after writing");
+      return;
+    }
+
+    usb.end();
   }
 }
