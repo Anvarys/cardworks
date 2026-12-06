@@ -15,12 +15,15 @@ uint64_t lastUSBrestart = 0;
 volatile bool run = true;
 
 M5Canvas canvas;
-enum Menu { MENU_MAIN, MENU_SCRIPTS, MENU_NUMWORKS, MENU_SETTING, MENU_ABOUT};
+enum Menu { MENU_MAIN = 0, MENU_Storage = 1, MENU_NUMWORKS = 2, MENU_SETTING = 3, MENU_ABOUT = 4};
 Menu currentMenu = MENU_MAIN;
+
+static std::vector<char> prevCharPressed;
+static std::vector<char> charActuallyPressed;
 
 int sel = 0;
 
-const char* mainMenuNames[] = {"Scripts", "Numworks", "Settings", "About"};
+const char* mainMenuNames[] = {"Storage", "Numworks", "Settings", "About"};
 const int mainMenuChoices = 4;
 
 void drawMainMenu() {
@@ -36,12 +39,18 @@ void drawMainMenu() {
 }
 
 void handleMainMenu(const Keyboard_Class::KeysState keys) {
-  for (char key : keys.word) {
+  bool clicked = false;
+  for (char key : charActuallyPressed) {
     if (key == ';') sel = (sel + mainMenuChoices - 1) % mainMenuChoices;
     else if (key == '.') sel = (sel + 1) % mainMenuChoices;
-    else {
-      Serial.printf("Pressed: %c\n", key);
+    else if (key == 's') clicked = true;
+  }
+
+  if (clicked || keys.enter) {
+    if (sel == 1 && !connected) {
+
     }
+    currentMenu = (Menu) (sel + 1);
   }
 }
 
@@ -57,22 +66,34 @@ void drawAllMenus() {
   default:
     break;
   }
-  Serial.println("pre-push");
   canvas.pushSprite(&M5Cardputer.Display, 0, 0);
-  Serial.println("post-push");
 }
 
 void handleAllMenus() {
-  if (M5Cardputer.Keyboard.isChange() && M5Cardputer.Keyboard.isPressed()) {
-    auto keys = M5Cardputer.Keyboard.keysState();
-    switch (currentMenu)
-    {
-    case MENU_MAIN:
-      handleMainMenu(keys);
-      break;
-    
-    default:
-      break;
+  if (M5Cardputer.Keyboard.isChange()) {
+    if (M5Cardputer.Keyboard.isPressed()) {
+      auto keys = M5Cardputer.Keyboard.keysState();
+      charActuallyPressed.clear();
+      for (char c : keys.word) {
+        if (std::find(prevCharPressed.begin(), prevCharPressed.end(), c) == prevCharPressed.end()) {
+          charActuallyPressed.push_back(c);
+        }
+      }
+      switch (currentMenu)
+      {
+      case MENU_MAIN:
+        handleMainMenu(keys);
+        break;
+      
+      default:
+        break;
+      }
+      prevCharPressed.clear();
+      prevCharPressed = keys.word;
+    }
+    else {
+      if (prevCharPressed.size() != 0)
+      prevCharPressed.clear();
     }
   }
 }
@@ -96,9 +117,7 @@ void setup() {
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
   M5Cardputer.Display.setRotation(0);
-  void* buf = canvas.createSprite(M5Cardputer.Display.width(), M5Cardputer.Display.height());
-
-  Serial.printf("sprite buf=%p free=%u maxblock=%u\n", buf, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+  canvas.createSprite(M5Cardputer.Display.width(), M5Cardputer.Display.height());
 
   // usb.begin()
 }
