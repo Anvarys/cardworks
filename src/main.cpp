@@ -1,9 +1,11 @@
 #include <M5Cardputer.h>
 #include <EspNumworksComms.h>
 #include <Arduino.h>
+#include <SD.h>
 
-#define DFU_SEND 0x21
-#define DFU_RECEIVE 0xA1
+#define VERSION "0.0.1"
+
+//////////////// NumworksComms ////////////////
 
 uint8_t currentData[NW_STORAGE_SIZE];
 uint8_t newData[NW_STORAGE_SIZE];
@@ -14,18 +16,35 @@ volatile bool ready = false;
 uint64_t lastUSBrestart = 0;
 volatile bool run = true;
 
+//////////////// SD Card ////////////////
+
+#define SD_SPI_SCK_PIN  40
+#define SD_SPI_MISO_PIN 39
+#define SD_SPI_MOSI_PIN 14
+#define SD_SPI_CS_PIN   12
+#define SD_SPI_FREQ     25000000
+
+volatile bool sdCardConnected;
+
+//////////////// Display ////////////////
+
 M5Canvas canvas;
-enum Menu { MENU_MAIN = 0, MENU_Storage = 1, MENU_NUMWORKS = 2, MENU_SETTING = 3, MENU_ABOUT = 4};
+enum Menu { MENU_MAIN = 0, 
+            MENU_STORAGE = 1, MENU_NUMWORKS = 2, MENU_SETTING = 3, MENU_ABOUT = 4
+
+          };
 Menu currentMenu = MENU_MAIN;
 
 static std::vector<char> prevCharPressed;
 static std::vector<char> charActuallyPressed;
 
 int sel = 0;
-struct Popup {String content; int color; int textSize; int duration;};
+struct Popup {String content; int color; float textSize; int duration;};
 Popup currentPopup;
 uint32_t popupAppeared = 0;
 bool showPopup = false;
+
+//////////////// Rendering ////////////////
 
 void drawPopup() {
   int charWidth = currentPopup.textSize * 6;
@@ -80,18 +99,66 @@ void drawPopup() {
   }
 }
 
-void sendPopup(String content, int color, int duration) {
-  currentPopup = {content, color, 2, duration};
+void setMenu(Menu newMenu) {
+  currentMenu = newMenu;
+  sel = 0;
+}
+
+void sendPopup(String content, int color, float textSize = 2, int duration = -1) {
+  if (duration == -1) {
+    duration = content.length() * 75;
+  }
+  currentPopup = {content, color, textSize, duration};
   showPopup = true;
   popupAppeared = millis();
+}
+
+void handleMenuNavigation(const Keyboard_Class::KeysState keys, bool &selectClicked, uint16_t choiceCount) {
+  selectClicked = false;
+  for (char key : charActuallyPressed) {
+    if (key == ';') {
+      if (keys.fn)
+      sel = 0;
+      else
+      sel = (sel + choiceCount - 1) % choiceCount;
+    }
+    else if (key == '.') {
+      if (keys.fn)
+      sel = choiceCount - 1;
+      else
+      sel = (sel + 1) % choiceCount;
+    }
+    else if (key == 's') selectClicked = true;
+  }
+
+
+  if (keys.enter) {
+    selectClicked = true;
+  }
+}
+
+void handleMenuNavigation(const Keyboard_Class::KeysState keys, bool &selectClicked, bool &returnClicked,uint16_t choiceCount) {
+  selectClicked = false;
+  handleMenuNavigation(keys, selectClicked, choiceCount);
+  returnClicked = false;
+
+  for (char key : charActuallyPressed) {
+    if (key == 'r' || key == ',') returnClicked = true;
+  }
+
+  if (keys.enter) {
+    selectClicked = true;
+  }
 }
 
 const char* mainMenuNames[] = {"Storage", "Numworks", "Settings", "About"};
 const int mainMenuChoices = 4;
 
+//////////////// Main menu ////////////////
+
 void drawMainMenu() {
   for (int i = 0; i < mainMenuChoices; i++) {
-    if (i == 1 && !connected) {
+    if ((i == 1 && !connected) || (i == 0 && !sdCardConnected)) {
       canvas.setTextColor(DARKGREY);
     } else {
       canvas.setTextColor(i == sel ? YELLOW : WHITE);
@@ -102,22 +169,82 @@ void drawMainMenu() {
 }
 
 void handleMainMenu(const Keyboard_Class::KeysState keys) {
-  bool clicked = false;
-  for (char key : charActuallyPressed) {
-    if (key == ';') sel = (sel + mainMenuChoices - 1) % mainMenuChoices;
-    else if (key == '.') sel = (sel + 1) % mainMenuChoices;
-    else if (key == 's') clicked = true;
-  }
+  bool selectClicked;
+  handleMenuNavigation(keys, selectClicked, mainMenuChoices);
 
-  if (clicked || keys.enter) {
-    if (sel == 1 && !connected) {
-      sendPopup("device isn't\nconnected", YELLOW, 1000);
+  if (selectClicked) {
+    if (sel == 0 && !sdCardConnected) {
+      sendPopup("microSD card is\nnot connected", YELLOW);
+    }
+    else if (sel == 1 && !connected) {
+      sendPopup("device isn't\nconnected", YELLOW);
     } 
     else {
-      currentMenu = (Menu) (sel + 1);
+      setMenu((Menu) (sel + 1));
     }
   }
 }
+
+//////////////// Storage Menu ////////////////
+
+const char* storageMenuNames[] = {"Saved scripts", "Presets", "Backups", "Return"};
+const int storageMenuChoices = 4;
+
+void drawStorageMenu() {
+  for (int i = 0; i < storageMenuChoices; i++) {
+    canvas.setTextColor(i == sel ? YELLOW : WHITE);
+    canvas.setCursor(8, 8 + i * 24);
+    canvas.printf("%s %s", i == sel ? ">" : " ", storageMenuNames[i]);
+  }
+}
+
+void handleStorageMenu(const Keyboard_Class::KeysState keys) {
+  bool selectClicked, returnClicked;
+  handleMenuNavigation(keys, selectClicked, returnClicked, storageMenuChoices);
+
+  if (returnClicked) {
+    setMenu(MENU_MAIN);
+  }
+  else if (selectClicked) {
+    if (sel == 3) {
+      setMenu(MENU_MAIN);
+    }
+    else {
+      setMenu((Menu) (0x10 + sel));
+    }
+  }
+}
+
+//////////////// Numworks Menu ////////////////
+
+const char* numworksMenuNames[] = {"Scripts", "Save preset", "Backup", "About", "Return"};
+const int numworksMenuChoices = 5;
+
+void drawNumworksMenu() {
+  for (int i = 0; i < numworksMenuChoices; i++) {
+    canvas.setTextColor(i == sel ? YELLOW : WHITE);
+    canvas.setCursor(8, 8 + i * 24);
+    canvas.printf("%s %s", i == sel ? ">" : " ", numworksMenuNames[i]);
+  }
+}
+
+void handleNumworksMenu(const Keyboard_Class::KeysState keys) {
+  bool selectClicked, returnClicked;
+  handleMenuNavigation(keys, selectClicked, returnClicked, numworksMenuChoices);
+
+  if (returnClicked) {
+    setMenu(MENU_MAIN);
+  }
+  else if (selectClicked) {
+    if (sel == 4) {
+      setMenu(MENU_MAIN);
+    }
+    else {
+      setMenu((Menu) (0x20 + sel));
+    }
+  }
+}
+
 
 void drawAllMenus() {
   canvas.fillSprite(BLACK);
@@ -126,6 +253,14 @@ void drawAllMenus() {
   {
   case MENU_MAIN:
     drawMainMenu();
+    break;
+
+  case MENU_STORAGE:
+    drawStorageMenu();
+    break;
+
+  case MENU_NUMWORKS:
+    drawNumworksMenu();
     break;
   
   default:
@@ -158,6 +293,14 @@ void handleAllMenus() {
       case MENU_MAIN:
         handleMainMenu(keys);
         break;
+
+      case MENU_STORAGE:
+        handleStorageMenu(keys);
+        break;
+
+      case MENU_NUMWORKS:
+        handleNumworksMenu(keys);
+        break;
       
       default:
         break;
@@ -183,16 +326,31 @@ void setup() {
   */
 
   Serial.begin(115200);
-
-  delay(2000);
-
+  delay(500);
   Serial.println("Serial begin");
 
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
   M5Cardputer.Display.setRotation(0);
+  M5Cardputer.Display.setBrightness(10);
   canvas.createSprite(M5Cardputer.Display.width(), M5Cardputer.Display.height());
+  
+  SPI.begin(SD_SPI_SCK_PIN, SD_SPI_MISO_PIN, SD_SPI_MOSI_PIN, SD_SPI_CS_PIN);
+  if (!SD.begin(SD_SPI_CS_PIN, SPI, SD_SPI_FREQ)) {
+    sdCardConnected = false;
+  } else {
+    if (SD.cardType() == CARD_NONE)
+    sdCardConnected = false;
+    else
+    sdCardConnected = true;
+  }
 
+  usb.onDeviceConnected([](const EspUsbHostDeviceInfo &device) {
+    connected = true;
+  });
+  usb.onDeviceDisconnected([](const EspUsbHostDeviceInfo &device) {
+    connected = false; ready = false;
+  });
   // usb.begin()
 }
 
