@@ -30,6 +30,8 @@ const String rootDir = "/cardworks";
 
 //////////////// Display init ////////////////
 
+#define DARKENED_GREEN 0x0640
+
 M5Canvas canvas;
 enum Menu { MENU_MAIN = 0, 
 
@@ -144,8 +146,10 @@ void setMenu(Menu newMenu) {
   default:
     break;
   }
+
   currentMenu = newMenu;
   sel = 0;
+  location = 0;
 }
 
 void sendPopup(String content, int color, float textSize = 2, int duration = -1) {
@@ -182,18 +186,24 @@ void handleMenuNavigation(const Keyboard_Class::KeysState keys, bool &selectClic
 }
 
 void handleMenuNavigation(const Keyboard_Class::KeysState keys, bool &selectClicked, bool &returnClicked, uint16_t choiceCount) {
-  selectClicked = false;
   handleMenuNavigation(keys, selectClicked, choiceCount);
   returnClicked = false;
 
   for (char key : charActuallyPressed) {
     if (key == 'r' || key == ',') returnClicked = true;
   }
+}
 
-  if (keys.enter) {
-    selectClicked = true;
+void handleMenuNavigationWithScrolling(const Keyboard_Class::KeysState keys, bool &selectClicked, bool &returnClicked, uint16_t choiceCount, int visibility) {
+  handleMenuNavigation(keys, selectClicked, returnClicked, choiceCount);
+
+  if (location > sel) {
+    location = sel;
+  } else if (location + visibility <= sel) {
+    location = sel - visibility + 1;
   }
 }
+
 
 const char* mainMenuNames[] = {"Storage", "Numworks", "Settings", "About"};
 const int mainMenuChoices = 4;
@@ -205,7 +215,7 @@ void drawMainMenu() {
     if ((i == 1 && !connected) || (i == 0 && !sdCardConnected)) {
       canvas.setTextColor(DARKGREY);
     } else {
-      canvas.setTextColor(i == sel ? YELLOW : WHITE);
+      canvas.setTextColor(i == sel ? CYAN : WHITE);
     }
     canvas.setCursor(8, 8 + i * 24);
     canvas.printf("%s %s", i == sel ? ">" : " ", mainMenuNames[i]);
@@ -236,7 +246,7 @@ const int storageMenuChoices = 4;
 
 void drawStorageMenu() {
   for (int i = 0; i < storageMenuChoices; i++) {
-    canvas.setTextColor(i == sel ? YELLOW : WHITE);
+    canvas.setTextColor(i == sel ? CYAN : WHITE);
     canvas.setCursor(8, 8 + i * 24);
     canvas.printf("%s %s", i == sel ? ">" : " ", storageMenuNames[i]);
   }
@@ -260,28 +270,29 @@ void handleStorageMenu(const Keyboard_Class::KeysState keys) {
 }
 
 const char* storageStaticMenuNames[] = {"New directory", "Return"};
-const int storageStaticMenuChoices = 3;
+const int storageStaticMenuChoices = 2;
+const int storageVisibility = 6;
+
 void drawStorageScriptsMenu() {
   canvas.setTextSize(2);
   int scriptsFolderAmount = scriptsFolder.size();
   int menuChoices = scriptsFolderAmount + storageStaticMenuChoices;
-  int visibility = 6;
-  int showUntil = (location + visibility) < menuChoices ? location + visibility : menuChoices;
+  int showUntil = (location + storageVisibility) < menuChoices ? location + storageVisibility : menuChoices;
   int screenLocation;
   int charWidth = canvas.getTextSizeX() * 6;
   int charHeight = canvas.getTextSizeY() * 8;
 
-  int spacing = 8;
+  int spacing = 5;
 
   for (int i = location; i < showUntil; i++) {
     screenLocation = i - location;
-    canvas.setCursor(8, 8 + i * (charHeight + spacing));
+    canvas.setCursor(8, 8 + screenLocation * (charHeight + spacing));
     if (i < scriptsFolderAmount) {
-      canvas.setTextColor(scriptsFolder[i].isDirectory() ? (sel == i ? CYAN : DARKCYAN) : (sel == i ? GREEN : DARKGREEN));
+      canvas.setTextColor(sel == i ? CYAN : (scriptsFolder[i].isDirectory() ? ORANGE : GREEN));
       canvas.printf("%s %s", sel == i ? ">" : " ", scriptsFolder[i].name());
     }
     else {
-      canvas.setTextColor(sel == i ? YELLOW : WHITE);
+      canvas.setTextColor(sel == i ? CYAN : WHITE);
       canvas.printf("%s %s", sel == i ? ">" : " ", storageStaticMenuNames[i-scriptsFolderAmount]);
     }
   }
@@ -291,8 +302,8 @@ void handleStorageScriptsMenu(const Keyboard_Class::KeysState keys) {
   bool selectClicked, returnClicked;
   int scriptsFolderAmount = scriptsFolder.size();
   int menuChoices = scriptsFolderAmount + storageStaticMenuChoices;
-  handleMenuNavigation(keys, selectClicked, returnClicked, menuChoices);
-
+  handleMenuNavigationWithScrolling(keys, selectClicked, returnClicked, menuChoices, storageVisibility);
+  
   if (returnClicked) {
     setMenu(MENU_STORAGE);
   }
@@ -310,7 +321,7 @@ const int numworksMenuChoices = 5;
 
 void drawNumworksMenu() {
   for (int i = 0; i < numworksMenuChoices; i++) {
-    canvas.setTextColor(i == sel ? YELLOW : WHITE);
+    canvas.setTextColor(i == sel ? CYAN : WHITE);
     canvas.setCursor(8, 8 + i * 24);
     canvas.printf("%s %s", i == sel ? ">" : " ", numworksMenuNames[i]);
   }
