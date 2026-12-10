@@ -5,7 +5,7 @@
 
 #define VERSION "0.0.1"
 
-//////////////// NumworksComms ////////////////
+//////////////// NumworksComms init ////////////////
 
 uint8_t currentData[NW_STORAGE_SIZE];
 uint8_t newData[NW_STORAGE_SIZE];
@@ -16,7 +16,7 @@ volatile bool ready = false;
 uint64_t lastUSBrestart = 0;
 volatile bool run = true;
 
-//////////////// SD Card ////////////////
+//////////////// SD Card init ////////////////
 
 #define SD_SPI_SCK_PIN  40
 #define SD_SPI_MISO_PIN 39
@@ -25,24 +25,59 @@ volatile bool run = true;
 #define SD_SPI_FREQ     25000000
 
 volatile bool sdCardConnected;
+std::vector<File> scriptsFolder;
+const String rootDir = "/cardworks";
 
-//////////////// Display ////////////////
+//////////////// Display init ////////////////
 
 M5Canvas canvas;
 enum Menu { MENU_MAIN = 0, 
-            MENU_STORAGE = 1, MENU_NUMWORKS = 2, MENU_SETTING = 3, MENU_ABOUT = 4
 
+            MENU_STORAGE = 1,
+            MENU_STORAGE_SCRIPTS = 0x10, 
+            MENU_STORED_SCRIPT = 0x100, MENU_NEW_DIR = 0x101,
+
+            MENU_NUMWORKS = 2, MENU_SETTING = 3, MENU_ABOUT = 4,
           };
 Menu currentMenu = MENU_MAIN;
 
-static std::vector<char> prevCharPressed;
-static std::vector<char> charActuallyPressed;
+std::vector<char> prevCharPressed;
+std::vector<char> charActuallyPressed;
 
 int sel = 0;
+int location = 0;
 struct Popup {String content; int color; float textSize; int duration;};
 Popup currentPopup;
 uint32_t popupAppeared = 0;
 bool showPopup = false;
+
+//////////////// SD card ////////////////
+
+File createFile(const char *path) {
+  return SD.open(path, FILE_WRITE);
+}
+
+std::vector<File> getFolderContents(const String path) {
+  File root = SD.open(path);
+  if (!root || !root.isDirectory()) return {};
+
+  std::vector<File> files;
+
+  File file = root.openNextFile();
+  while (file) {
+    files.push_back(file);
+    file = root.openNextFile();
+  }
+
+  return files;
+}
+
+void sdCardInitialize() {
+  SD.mkdir(rootDir);
+  SD.mkdir(rootDir + "/scripts");
+  SD.mkdir(rootDir + "/backups");
+  SD.mkdir(rootDir + "/presets");
+}
 
 //////////////// Rendering ////////////////
 
@@ -100,6 +135,15 @@ void drawPopup() {
 }
 
 void setMenu(Menu newMenu) {
+  switch (newMenu)
+  {
+  case MENU_STORAGE_SCRIPTS:
+    scriptsFolder = getFolderContents(rootDir + "/scripts");
+    break;
+  
+  default:
+    break;
+  }
   currentMenu = newMenu;
   sel = 0;
 }
@@ -137,7 +181,7 @@ void handleMenuNavigation(const Keyboard_Class::KeysState keys, bool &selectClic
   }
 }
 
-void handleMenuNavigation(const Keyboard_Class::KeysState keys, bool &selectClicked, bool &returnClicked,uint16_t choiceCount) {
+void handleMenuNavigation(const Keyboard_Class::KeysState keys, bool &selectClicked, bool &returnClicked, uint16_t choiceCount) {
   selectClicked = false;
   handleMenuNavigation(keys, selectClicked, choiceCount);
   returnClicked = false;
@@ -215,6 +259,50 @@ void handleStorageMenu(const Keyboard_Class::KeysState keys) {
   }
 }
 
+const char* storageStaticMenuNames[] = {"New directory", "Return"};
+const int storageStaticMenuChoices = 3;
+void drawStorageScriptsMenu() {
+  canvas.setTextSize(2);
+  int scriptsFolderAmount = scriptsFolder.size();
+  int menuChoices = scriptsFolderAmount + storageStaticMenuChoices;
+  int visibility = 6;
+  int showUntil = (location + visibility) < menuChoices ? location + visibility : menuChoices;
+  int screenLocation;
+  int charWidth = canvas.getTextSizeX() * 6;
+  int charHeight = canvas.getTextSizeY() * 8;
+
+  int spacing = 8;
+
+  for (int i = location; i < showUntil; i++) {
+    screenLocation = i - location;
+    canvas.setCursor(8, 8 + i * (charHeight + spacing));
+    if (i < scriptsFolderAmount) {
+      canvas.setTextColor(scriptsFolder[i].isDirectory() ? (sel == i ? CYAN : DARKCYAN) : (sel == i ? GREEN : DARKGREEN));
+      canvas.printf("%s %s", sel == i ? ">" : " ", scriptsFolder[i].name());
+    }
+    else {
+      canvas.setTextColor(sel == i ? YELLOW : WHITE);
+      canvas.printf("%s %s", sel == i ? ">" : " ", storageStaticMenuNames[i-scriptsFolderAmount]);
+    }
+  }
+}
+
+void handleStorageScriptsMenu(const Keyboard_Class::KeysState keys) {
+  bool selectClicked, returnClicked;
+  int scriptsFolderAmount = scriptsFolder.size();
+  int menuChoices = scriptsFolderAmount + storageStaticMenuChoices;
+  handleMenuNavigation(keys, selectClicked, returnClicked, menuChoices);
+
+  if (returnClicked) {
+    setMenu(MENU_STORAGE);
+  }
+  else if (selectClicked) {
+    if (sel < scriptsFolderAmount) setMenu(MENU_STORED_SCRIPT);
+    else if ((sel - scriptsFolderAmount) == 0) setMenu(MENU_NEW_DIR);
+    else if ((sel - scriptsFolderAmount) == 1) setMenu(MENU_STORAGE);
+  }
+}
+
 //////////////// Numworks Menu ////////////////
 
 const char* numworksMenuNames[] = {"Scripts", "Save preset", "Backup", "About", "Return"};
@@ -262,6 +350,9 @@ void drawAllMenus() {
   case MENU_NUMWORKS:
     drawNumworksMenu();
     break;
+
+  case MENU_STORAGE_SCRIPTS:
+    drawStorageScriptsMenu();
   
   default:
     break;
@@ -277,6 +368,8 @@ void drawAllMenus() {
 
   canvas.pushSprite(&M5Cardputer.Display, 0, 0);
 }
+
+
 
 void handleAllMenus() {
   if (M5Cardputer.Keyboard.isChange()) {
@@ -301,8 +394,13 @@ void handleAllMenus() {
       case MENU_NUMWORKS:
         handleNumworksMenu(keys);
         break;
+
+      case MENU_STORAGE_SCRIPTS:
+        handleStorageScriptsMenu(keys);
+        break;
       
       default:
+        currentMenu = MENU_MAIN;
         break;
       }
       prevCharPressed.clear();
@@ -332,17 +430,19 @@ void setup() {
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
   M5Cardputer.Display.setRotation(0);
-  M5Cardputer.Display.setBrightness(10);
+  M5Cardputer.Display.setBrightness(64);
   canvas.createSprite(M5Cardputer.Display.width(), M5Cardputer.Display.height());
   
   SPI.begin(SD_SPI_SCK_PIN, SD_SPI_MISO_PIN, SD_SPI_MOSI_PIN, SD_SPI_CS_PIN);
   if (!SD.begin(SD_SPI_CS_PIN, SPI, SD_SPI_FREQ)) {
     sdCardConnected = false;
   } else {
-    if (SD.cardType() == CARD_NONE)
-    sdCardConnected = false;
-    else
-    sdCardConnected = true;
+    if (SD.cardType() == CARD_NONE) sdCardConnected = false;
+    else {
+      sdCardConnected = true;
+      File root = SD.open(rootDir);
+      if (!root) sdCardInitialize();
+    }
   }
 
   usb.onDeviceConnected([](const EspUsbHostDeviceInfo &device) {
