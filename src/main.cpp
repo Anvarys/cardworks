@@ -2,6 +2,7 @@
 #include <EspNumworksComms.h>
 #include <Arduino.h>
 #include <SD.h>
+#include <math.h>
 
 #define VERSION "0.0.1"
 
@@ -95,7 +96,7 @@ void fetchStoredScripts() {
       scriptsFolder.push_back({
         name: file.name(),
         path: file.path(),
-        size: file.size(),
+        size: (size_t) (file.size() + sizeof(file.name()) + 3),
         isDir: file.isDirectory(),
         onDevice: false
       });
@@ -109,6 +110,15 @@ void sdCardInitialize() {
   SD.mkdir(rootDir + "/scripts");
   SD.mkdir(rootDir + "/backups");
   SD.mkdir(rootDir + "/presets");
+}
+
+String prettySize(size_t size) {
+  if (size < 1000) {
+    return String(size) + "B";
+  } 
+  else {
+    return String(size/1000) + "KB";
+  }
 }
 
 //////////////// Rendering ////////////////
@@ -294,7 +304,6 @@ const int storageStaticMenuChoices = 2;
 const int storageVisibility = 6;
 
 void drawStoredScriptsMenu() {
-  canvas.setTextSize(2);
   int scriptsFolderAmount = scriptsFolder.size();
   int menuChoices = scriptsFolderAmount + storageStaticMenuChoices;
   int showUntil = (location + storageVisibility) < menuChoices ? location + storageVisibility : menuChoices;
@@ -306,10 +315,17 @@ void drawStoredScriptsMenu() {
 
   for (int i = location; i < showUntil; i++) {
     screenLocation = i - location;
+    canvas.setTextSize(2);
     canvas.setCursor(8, 8 + screenLocation * (charHeight + spacing));
     if (i < scriptsFolderAmount) {
       canvas.setTextColor(sel == i ? CYAN : (scriptsFolder[i].isDir ? ORANGE : GREEN));
       canvas.printf("%s %s", sel == i ? ">" : " ", scriptsFolder[i].name.c_str());
+      if (!scriptsFolder[i].isDir) {
+        canvas.setTextSize(1);
+        canvas.setCursor(210,  8 + screenLocation * (charHeight + spacing) + (charHeight-8)/2);
+        canvas.setTextColor(YELLOW);
+        canvas.print(prettySize(scriptsFolder[i].size));
+      }
     }
     else {
       canvas.setTextColor(sel == i ? CYAN : WHITE);
