@@ -70,6 +70,7 @@ bool showPopup = false;
 
 struct Confirmation {String action; Menu returnsTo; std::function<void()> onConfirmed;};
 Confirmation confirmation;
+uint32_t confirmationAppeared = 0;
 
 //////////////// SD card ////////////////
 
@@ -248,16 +249,76 @@ void drawPopup() {
     } else {
       canvas.print(c);
       charId++;
-      Serial.printf("%c - charId: %d | line: %d\n", c, charId, line);
     }
   }
 }
 
 //////////////// Confirmation menu ////////////////
 
+const char* confirmationMenuNames[] = {"No", "Yes"};
+const int confirmationMenuChoices = 2;
+
 void askForConfirmation(String action, Menu returnsTo, std::function<void()> onConfirmed) {
   confirmation = {action, returnsTo, onConfirmed};
-  setMenuSoft(MENU_CONFIRMATION);
+  setMenu(MENU_CONFIRMATION);
+}
+
+void drawConfirmationMenu() {
+  int charWidth = canvas.getTextSizeX() * 6;
+  int charHeight = canvas.getTextSizeY() * 8;
+
+  std::vector<uint8_t> lineLengths;
+  uint8_t current = 0;
+  uint8_t lines = 0;
+  for (const char c : confirmation.action) {
+    if (c == '\n') {
+      lineLengths.push_back(current);
+      lines ++;
+      current = 0;
+    } 
+    else {
+      current++;
+    }
+  }
+  lineLengths.push_back(current);
+
+  uint8_t line = 0;
+  uint8_t charId = 0;
+
+  canvas.setTextColor(RED);
+
+  for (const char c : confirmation.action) {
+    canvas.setCursor((240-lineLengths[line]*charWidth)/2+charId*charWidth, 8+line*(charHeight+4));
+
+    if (c == '\n') {
+      line++;
+      charId = 0;
+    } else {
+      canvas.print(c);
+      charId++;
+    }
+  }
+
+
+  for (int i = 0; i < confirmationMenuChoices; i++) {
+    canvas.setCursor(80, 70+i*(charHeight+12));
+    canvas.setTextColor(sel == i ? CYAN : WHITE);
+    canvas.printf("%s %s", sel == i ? ">" : " ", confirmationMenuNames[i]);
+  }
+}
+
+
+void handleConfirmationMenu(const Keyboard_Class::KeysState keys) {
+  bool selectClicked;
+  handleMenuNavigation(keys, selectClicked, confirmationMenuChoices);
+
+  if (selectClicked) {
+    if (sel == 0) {
+      setMenu(confirmation.returnsTo);
+    } else {
+      confirmation.onConfirmed();
+    }
+  }
 }
 
 //////////////// Main menu ////////////////
@@ -437,7 +498,12 @@ void handleStoredScriptMenu(const Keyboard_Class::KeysState keys) {
       break;
 
     case 3:
-      // delete
+      askForConfirmation(String() + "Delete\n" + currentFile.name() + "?", MENU_STORED_SCRIPT, []() {
+        SD.remove(currentFile.path());
+        sendPopup(String() + currentFile.name() + "\n" + "was deleted", GREEN);
+        fetchStoredScripts();
+        setMenu(MENU_STORED_SCRIPTS);
+      });
       break;
     
     default:
@@ -501,6 +567,10 @@ void drawAllMenus() {
   case MENU_STORED_SCRIPT:
     drawStoredScriptMenu();
     break;
+
+  case MENU_CONFIRMATION:
+    drawConfirmationMenu();
+    break;
   
   default:
     break;
@@ -549,6 +619,10 @@ void handleAllMenus() {
 
       case MENU_STORED_SCRIPT:
         handleStoredScriptMenu(keys);
+        break;
+
+      case MENU_CONFIRMATION:
+        handleConfirmationMenu(keys);
         break;
       
       default:
