@@ -24,9 +24,18 @@ volatile bool run = true;
 #define SD_SPI_CS_PIN   12
 #define SD_SPI_FREQ     25000000
 
+struct Script {
+  String name;
+  String path;
+  size_t size;
+  bool isDir;
+  bool onDevice;
+};
+
 volatile bool sdCardConnected;
-std::vector<File> scriptsFolder;
+std::vector<Script> scriptsFolder;
 const String rootDir = "/cardworks";
+String currentFolder = "/scripts";
 
 //////////////// Display init ////////////////
 
@@ -72,6 +81,27 @@ std::vector<File> getFolderContents(const String path) {
   }
 
   return files;
+}
+
+void fetchStoredScripts() {
+  File root = SD.open(rootDir + currentFolder);
+  if (!root || !root.isDirectory()) return;
+
+  scriptsFolder.clear();
+
+  File file = root.openNextFile();
+  while (file) {
+    if (file.name()[0] != '.') {
+      scriptsFolder.push_back({
+        name: file.name(),
+        path: file.path(),
+        size: file.size(),
+        isDir: file.isDirectory(),
+        onDevice: false
+      });
+    }
+    file = root.openNextFile();
+  }
 }
 
 void sdCardInitialize() {
@@ -137,16 +167,6 @@ void drawPopup() {
 }
 
 void setMenu(Menu newMenu) {
-  switch (newMenu)
-  {
-  case MENU_STORAGE_SCRIPTS:
-    scriptsFolder = getFolderContents(rootDir + "/scripts");
-    break;
-  
-  default:
-    break;
-  }
-
   currentMenu = newMenu;
   sel = 0;
   location = 0;
@@ -273,7 +293,7 @@ const char* storageStaticMenuNames[] = {"New directory", "Return"};
 const int storageStaticMenuChoices = 2;
 const int storageVisibility = 6;
 
-void drawStorageScriptsMenu() {
+void drawStoredScriptsMenu() {
   canvas.setTextSize(2);
   int scriptsFolderAmount = scriptsFolder.size();
   int menuChoices = scriptsFolderAmount + storageStaticMenuChoices;
@@ -288,8 +308,8 @@ void drawStorageScriptsMenu() {
     screenLocation = i - location;
     canvas.setCursor(8, 8 + screenLocation * (charHeight + spacing));
     if (i < scriptsFolderAmount) {
-      canvas.setTextColor(sel == i ? CYAN : (scriptsFolder[i].isDirectory() ? ORANGE : GREEN));
-      canvas.printf("%s %s", sel == i ? ">" : " ", scriptsFolder[i].name());
+      canvas.setTextColor(sel == i ? CYAN : (scriptsFolder[i].isDir ? ORANGE : GREEN));
+      canvas.printf("%s %s", sel == i ? ">" : " ", scriptsFolder[i].name.c_str());
     }
     else {
       canvas.setTextColor(sel == i ? CYAN : WHITE);
@@ -298,17 +318,28 @@ void drawStorageScriptsMenu() {
   }
 }
 
-void handleStorageScriptsMenu(const Keyboard_Class::KeysState keys) {
+void handleStoredScriptsMenu(const Keyboard_Class::KeysState keys) {
   bool selectClicked, returnClicked;
   int scriptsFolderAmount = scriptsFolder.size();
   int menuChoices = scriptsFolderAmount + storageStaticMenuChoices;
   handleMenuNavigationWithScrolling(keys, selectClicked, returnClicked, menuChoices, storageVisibility);
   
   if (returnClicked) {
-    setMenu(MENU_STORAGE);
+    if (currentFolder == "/scripts") {
+      setMenu(MENU_STORAGE);
+    } else {
+      currentFolder = currentFolder.substring(0, currentFolder.lastIndexOf("/"));
+      fetchStoredScripts();
+      setMenu(MENU_STORAGE_SCRIPTS);
+    }
   }
   else if (selectClicked) {
-    if (sel < scriptsFolderAmount) setMenu(MENU_STORED_SCRIPT);
+    if (sel < scriptsFolderAmount) {
+      if (scriptsFolder[sel].isDir) {
+        currentFolder += "/" + scriptsFolder[sel].name;
+        fetchStoredScripts();
+      }
+    }
     else if ((sel - scriptsFolderAmount) == 0) setMenu(MENU_NEW_DIR);
     else if ((sel - scriptsFolderAmount) == 1) setMenu(MENU_STORAGE);
   }
@@ -363,7 +394,7 @@ void drawAllMenus() {
     break;
 
   case MENU_STORAGE_SCRIPTS:
-    drawStorageScriptsMenu();
+    drawStoredScriptsMenu();
   
   default:
     break;
@@ -407,7 +438,7 @@ void handleAllMenus() {
         break;
 
       case MENU_STORAGE_SCRIPTS:
-        handleStorageScriptsMenu(keys);
+        handleStoredScriptsMenu(keys);
         break;
       
       default:
@@ -453,6 +484,7 @@ void setup() {
       sdCardConnected = true;
       File root = SD.open(rootDir);
       if (!root) sdCardInitialize();
+      fetchStoredScripts();
     }
   }
 
