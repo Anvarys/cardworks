@@ -37,19 +37,23 @@ volatile bool sdCardConnected;
 std::vector<Script> scriptsFolder;
 const String rootDir = "/cardworks";
 String currentFolder = "/scripts";
+File currentFile;
 
 //////////////// Display init ////////////////
 
 #define DARKENED_GREEN 0x0640
+#define DARKENED_RED 0x9800
 
 M5Canvas canvas;
 enum Menu { MENU_MAIN = 0, 
 
             MENU_STORAGE = 1,
-            MENU_STORAGE_SCRIPTS = 0x10, 
+            MENU_STORED_SCRIPTS = 0x10, 
             MENU_STORED_SCRIPT = 0x100, MENU_NEW_DIR = 0x101,
 
             MENU_NUMWORKS = 2, MENU_SETTING = 3, MENU_ABOUT = 4,
+
+            MENU_CONFIRMATION = 0xF0
           };
 Menu currentMenu = MENU_MAIN;
 
@@ -58,10 +62,14 @@ std::vector<char> charActuallyPressed;
 
 int sel = 0;
 int location = 0;
+
 struct Popup {String content; int color; float textSize; int duration;};
 Popup currentPopup;
 uint32_t popupAppeared = 0;
 bool showPopup = false;
+
+struct Confirmation {String action; Menu returnsTo; std::function<void()> onConfirmed;};
+Confirmation confirmation;
 
 //////////////// SD card ////////////////
 
@@ -123,6 +131,75 @@ String prettySize(size_t size) {
 
 //////////////// Rendering ////////////////
 
+int centeredTextGetX(String text) {
+  int charWidth = canvas.getTextSizeX() * 6;
+  return (240-text.length()*charWidth)/2;
+}
+
+void setMenu(Menu newMenu) {
+  currentMenu = newMenu;
+  sel = 0;
+  location = 0;
+}
+
+void setMenuSoft(Menu newMenu) {
+  currentMenu = newMenu;
+}
+
+void handleMenuNavigation(const Keyboard_Class::KeysState keys, bool &selectClicked, uint16_t choiceCount) {
+  selectClicked = false;
+  for (char key : charActuallyPressed) {
+    if (key == ';') {
+      if (keys.fn)
+      sel = 0;
+      else
+      sel = (sel + choiceCount - 1) % choiceCount;
+    }
+    else if (key == '.') {
+      if (keys.fn)
+      sel = choiceCount - 1;
+      else
+      sel = (sel + 1) % choiceCount;
+    }
+    else if (key == 's' || key == '/') selectClicked = true;
+  }
+
+
+  if (keys.enter) {
+    selectClicked = true;
+  }
+}
+
+void handleMenuNavigation(const Keyboard_Class::KeysState keys, bool &selectClicked, bool &returnClicked, uint16_t choiceCount) {
+  handleMenuNavigation(keys, selectClicked, choiceCount);
+  returnClicked = false;
+
+  for (char key : charActuallyPressed) {
+    if (key == 'r' || key == ',') returnClicked = true;
+  }
+}
+
+void handleMenuNavigationWithScrolling(const Keyboard_Class::KeysState keys, bool &selectClicked, bool &returnClicked, uint16_t choiceCount, int visibility) {
+  handleMenuNavigation(keys, selectClicked, returnClicked, choiceCount);
+
+  if (location > sel) {
+    location = sel;
+  } else if (location + visibility <= sel) {
+    location = sel - visibility + 1;
+  }
+}
+
+//////////////// Popup ////////////////
+
+void sendPopup(String content, int color, float textSize = 2, int duration = 0) {
+  if (duration == 0) {
+    duration = content.length() * 75;
+  }
+  currentPopup = {content, color, textSize, duration};
+  showPopup = true;
+  popupAppeared = millis();
+}
+
 void drawPopup() {
   int charWidth = currentPopup.textSize * 6;
   int charHeight = currentPopup.textSize * 8;
@@ -176,69 +253,17 @@ void drawPopup() {
   }
 }
 
-void setMenu(Menu newMenu) {
-  currentMenu = newMenu;
-  sel = 0;
-  location = 0;
+//////////////// Confirmation menu ////////////////
+
+void askForConfirmation(String action, Menu returnsTo, std::function<void()> onConfirmed) {
+  confirmation = {action, returnsTo, onConfirmed};
+  setMenuSoft(MENU_CONFIRMATION);
 }
 
-void sendPopup(String content, int color, float textSize = 2, int duration = -1) {
-  if (duration == -1) {
-    duration = content.length() * 75;
-  }
-  currentPopup = {content, color, textSize, duration};
-  showPopup = true;
-  popupAppeared = millis();
-}
-
-void handleMenuNavigation(const Keyboard_Class::KeysState keys, bool &selectClicked, uint16_t choiceCount) {
-  selectClicked = false;
-  for (char key : charActuallyPressed) {
-    if (key == ';') {
-      if (keys.fn)
-      sel = 0;
-      else
-      sel = (sel + choiceCount - 1) % choiceCount;
-    }
-    else if (key == '.') {
-      if (keys.fn)
-      sel = choiceCount - 1;
-      else
-      sel = (sel + 1) % choiceCount;
-    }
-    else if (key == 's') selectClicked = true;
-  }
-
-
-  if (keys.enter) {
-    selectClicked = true;
-  }
-}
-
-void handleMenuNavigation(const Keyboard_Class::KeysState keys, bool &selectClicked, bool &returnClicked, uint16_t choiceCount) {
-  handleMenuNavigation(keys, selectClicked, choiceCount);
-  returnClicked = false;
-
-  for (char key : charActuallyPressed) {
-    if (key == 'r' || key == ',') returnClicked = true;
-  }
-}
-
-void handleMenuNavigationWithScrolling(const Keyboard_Class::KeysState keys, bool &selectClicked, bool &returnClicked, uint16_t choiceCount, int visibility) {
-  handleMenuNavigation(keys, selectClicked, returnClicked, choiceCount);
-
-  if (location > sel) {
-    location = sel;
-  } else if (location + visibility <= sel) {
-    location = sel - visibility + 1;
-  }
-}
-
+//////////////// Main menu ////////////////
 
 const char* mainMenuNames[] = {"Storage", "Numworks", "Settings", "About"};
 const int mainMenuChoices = 4;
-
-//////////////// Main menu ////////////////
 
 void drawMainMenu() {
   for (int i = 0; i < mainMenuChoices; i++) {
@@ -271,8 +296,8 @@ void handleMainMenu(const Keyboard_Class::KeysState keys) {
 
 //////////////// Storage Menu ////////////////
 
-const char* storageMenuNames[] = {"Saved scripts", "Presets", "Backups", "Return"};
-const int storageMenuChoices = 4;
+const char* storageMenuNames[] = {"Saved scripts", "Presets", "Backups"};
+const int storageMenuChoices = 3;
 
 void drawStorageMenu() {
   for (int i = 0; i < storageMenuChoices; i++) {
@@ -299,14 +324,14 @@ void handleStorageMenu(const Keyboard_Class::KeysState keys) {
   }
 }
 
-const char* storageStaticMenuNames[] = {"New directory", "Return"};
-const int storageStaticMenuChoices = 2;
-const int storageVisibility = 6;
+const char* storedScriptsStaticMenuNames[] = {"New directory"};
+const int storedScriptsStaticMenuChoices = 1;
+const int storedScriptsMenuVisibility = 6;
 
 void drawStoredScriptsMenu() {
   int scriptsFolderAmount = scriptsFolder.size();
-  int menuChoices = scriptsFolderAmount + storageStaticMenuChoices;
-  int showUntil = (location + storageVisibility) < menuChoices ? location + storageVisibility : menuChoices;
+  int menuChoices = scriptsFolderAmount + storedScriptsStaticMenuChoices;
+  int showUntil = (location + storedScriptsMenuVisibility) < menuChoices ? location + storedScriptsMenuVisibility : menuChoices;
   int screenLocation;
   int charWidth = canvas.getTextSizeX() * 6;
   int charHeight = canvas.getTextSizeY() * 8;
@@ -329,7 +354,7 @@ void drawStoredScriptsMenu() {
     }
     else {
       canvas.setTextColor(sel == i ? CYAN : WHITE);
-      canvas.printf("%s %s", sel == i ? ">" : " ", storageStaticMenuNames[i-scriptsFolderAmount]);
+      canvas.printf("%s %s", sel == i ? ">" : " ", storedScriptsStaticMenuNames[i-scriptsFolderAmount]);
     }
   }
 }
@@ -337,8 +362,8 @@ void drawStoredScriptsMenu() {
 void handleStoredScriptsMenu(const Keyboard_Class::KeysState keys) {
   bool selectClicked, returnClicked;
   int scriptsFolderAmount = scriptsFolder.size();
-  int menuChoices = scriptsFolderAmount + storageStaticMenuChoices;
-  handleMenuNavigationWithScrolling(keys, selectClicked, returnClicked, menuChoices, storageVisibility);
+  int menuChoices = scriptsFolderAmount + storedScriptsStaticMenuChoices;
+  handleMenuNavigationWithScrolling(keys, selectClicked, returnClicked, menuChoices, storedScriptsMenuVisibility);
   
   if (returnClicked) {
     if (currentFolder == "/scripts") {
@@ -346,14 +371,18 @@ void handleStoredScriptsMenu(const Keyboard_Class::KeysState keys) {
     } else {
       currentFolder = currentFolder.substring(0, currentFolder.lastIndexOf("/"));
       fetchStoredScripts();
-      setMenu(MENU_STORAGE_SCRIPTS);
+      setMenu(MENU_STORED_SCRIPTS);
     }
   }
+
   else if (selectClicked) {
     if (sel < scriptsFolderAmount) {
       if (scriptsFolder[sel].isDir) {
         currentFolder += "/" + scriptsFolder[sel].name;
         fetchStoredScripts();
+      } else {
+        currentFile = SD.open(rootDir + currentFolder + "/" + scriptsFolder[sel].name);
+        setMenu(MENU_STORED_SCRIPT);
       }
     }
     else if ((sel - scriptsFolderAmount) == 0) setMenu(MENU_NEW_DIR);
@@ -361,10 +390,66 @@ void handleStoredScriptsMenu(const Keyboard_Class::KeysState keys) {
   }
 }
 
+const char* storedScriptMenuNames[] = {"Upload", "Add to preset", "Rename", "Delete"};
+const int storedScriptMenuChoices = 4;
+
+void drawStoredScriptMenu() {
+  if (!currentFile) {
+    if (!showPopup)
+    sendPopup("File not found", RED, 2, -1);
+    return;
+  }
+
+  canvas.setTextColor(GREEN);
+  canvas.setCursor(centeredTextGetX(currentFile.name()), 4);
+  canvas.print(currentFile.name());
+
+  for (int i = 0; i < storedScriptMenuChoices; i++) {
+    if (i != 3)
+    canvas.setTextColor(i == sel ? CYAN : WHITE);
+    else
+    canvas.setTextColor(i == sel ? RED : DARKENED_RED);
+    canvas.setCursor(8, 32 + i * 24);
+    canvas.printf("%s %s", i == sel ? ">" : " ", storedScriptMenuNames[i]);
+  }
+}
+
+void handleStoredScriptMenu(const Keyboard_Class::KeysState keys) {
+  bool selectClicked, returnClicked;
+  handleMenuNavigation(keys, selectClicked, returnClicked, storedScriptMenuChoices);
+
+  if (returnClicked) {
+    setMenu(MENU_STORED_SCRIPTS);
+  }
+  else if (selectClicked) {
+    switch (sel)
+    {
+    case 0:
+      // upload
+      break;
+
+    case 1:
+      // add preset
+      break;
+    
+    case 2:
+      // rename
+      break;
+
+    case 3:
+      // delete
+      break;
+    
+    default:
+      break;
+    }
+  }
+}
+
 //////////////// Numworks Menu ////////////////
 
-const char* numworksMenuNames[] = {"Scripts", "Save preset", "Backup", "About", "Return"};
-const int numworksMenuChoices = 5;
+const char* numworksMenuNames[] = {"Scripts", "Save preset", "Backup", "About"};
+const int numworksMenuChoices = 4;
 
 void drawNumworksMenu() {
   for (int i = 0; i < numworksMenuChoices; i++) {
@@ -409,15 +494,20 @@ void drawAllMenus() {
     drawNumworksMenu();
     break;
 
-  case MENU_STORAGE_SCRIPTS:
+  case MENU_STORED_SCRIPTS:
     drawStoredScriptsMenu();
+    break;
+
+  case MENU_STORED_SCRIPT:
+    drawStoredScriptMenu();
+    break;
   
   default:
     break;
   }
 
   if (showPopup) {
-    if (popupAppeared + currentPopup.duration < millis()) {
+    if (currentPopup.duration != -1 && popupAppeared + currentPopup.duration < millis()) {
       showPopup = false;
     } else {
       drawPopup();
@@ -453,8 +543,12 @@ void handleAllMenus() {
         handleNumworksMenu(keys);
         break;
 
-      case MENU_STORAGE_SCRIPTS:
+      case MENU_STORED_SCRIPTS:
         handleStoredScriptsMenu(keys);
+        break;
+
+      case MENU_STORED_SCRIPT:
+        handleStoredScriptMenu(keys);
         break;
       
       default:
