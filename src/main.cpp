@@ -14,7 +14,7 @@ uint8_t newData[NW_STORAGE_SIZE];
 volatile bool connected = false;
 volatile bool ready = false;
 
-uint64_t lastUSBrestart = 0;
+int64_t lastUSBrestart = -10000;
 volatile bool run = true;
 
 //////////////// SD Card init ////////////////
@@ -72,6 +72,8 @@ struct Confirmation {String action; Menu returnsTo; std::function<void()> onConf
 Confirmation confirmation;
 uint32_t confirmationAppeared = 0;
 
+void sendPopup(String content, int color, float textSize = 2, int duration = 0);
+
 //////////////// SD card ////////////////
 
 File createFile(const char *path) {
@@ -128,6 +130,50 @@ String prettySize(size_t size) {
   else {
     return String(size/1000) + "KB";
   }
+}
+
+//////////////// Numworks comms ////////////////
+
+bool uploadScriptFile(File file) {
+  std::vector<String> scriptContents;
+  std::vector<String> scriptNames;
+  std::vector<uint8_t> scriptParams;
+  size_t got;
+
+  if (!dfuRead(NW_STORAGE_ADDR, currentData, NW_STORAGE_SIZE)) {
+    sendPopup("Error: Reading\ndata failed", RED);
+    return false;
+  }
+
+  if (!decodeNwScripts(currentData, scriptContents, scriptNames, scriptParams, got)) {
+    sendPopup("Error: Decoding\nscripts failed", RED);
+    return false;
+  }
+
+  scriptNames.push_back(file.name());
+  scriptContents.push_back(file.readString());
+  scriptParams.push_back(0x00);
+
+  size_t need;
+
+  if (!encodeNwScripts(scriptContents, scriptNames, scriptParams, newData, need)) {
+    sendPopup("Error: Encoding\nscripts failed", RED);
+    return false;
+  }
+
+  if (need > NW_STORAGE_SIZE) {
+    sendPopup("Need "+prettySize(need-NW_STORAGE_SIZE)+"\nmore storage", RED);
+    return false;
+  }
+
+  if (!dfuWrite(NW_STORAGE_ADDR, newData, NW_STORAGE_SIZE)) {
+    sendPopup("Error: Writing\ndata failed", RED);
+    return false;
+  }
+
+  sendPopup("Uploaded\n"+String(file.name()), GREEN);
+
+  return true;
 }
 
 //////////////// Rendering ////////////////
@@ -192,7 +238,7 @@ void handleMenuNavigationWithScrolling(const Keyboard_Class::KeysState keys, boo
 
 //////////////// Popup ////////////////
 
-void sendPopup(String content, int color, float textSize = 2, int duration = 0) {
+void sendPopup(String content, int color, float textSize, int duration) {
   if (duration == 0) {
     duration = content.length() * 75;
   }
@@ -328,7 +374,7 @@ const int mainMenuChoices = 4;
 
 void drawMainMenu() {
   for (int i = 0; i < mainMenuChoices; i++) {
-    if ((i == 1 && !connected) || (i == 0 && !sdCardConnected)) {
+    if ((i == 1 && !ready) || (i == 0 && !sdCardConnected)) {
       canvas.setTextColor(DARKGREY);
     } else {
       canvas.setTextColor(i == sel ? CYAN : WHITE);
@@ -346,8 +392,8 @@ void handleMainMenu(const Keyboard_Class::KeysState keys) {
     if (sel == 0 && !sdCardConnected) {
       sendPopup("microSD card is\nnot connected", YELLOW);
     }
-    else if (sel == 1 && !connected) {
-      sendPopup("device isn't\nconnected", YELLOW);
+    else if (sel == 1 && !ready) {
+      sendPopup("device is not\nconnected", YELLOW);
     } 
     else {
       setMenu((Menu) (sel + 1));
@@ -466,10 +512,13 @@ void drawStoredScriptMenu() {
   canvas.print(currentFile.name());
 
   for (int i = 0; i < storedScriptMenuChoices; i++) {
-    if (i != 3)
-    canvas.setTextColor(i == sel ? CYAN : WHITE);
-    else
-    canvas.setTextColor(i == sel ? RED : DARKENED_RED);
+    if (i == 0) {
+      canvas.setTextColor(ready ? (i == sel ? CYAN : WHITE) : DARKGREY);
+    } else if (i == 3) {
+      canvas.setTextColor(i == sel ? RED : DARKENED_RED);
+    } else {
+      canvas.setTextColor(i == sel ? CYAN : WHITE);
+    }
     canvas.setCursor(8, 32 + i * 24);
     canvas.printf("%s %s", i == sel ? ">" : " ", storedScriptMenuNames[i]);
   }
@@ -486,7 +535,11 @@ void handleStoredScriptMenu(const Keyboard_Class::KeysState keys) {
     switch (sel)
     {
     case 0:
-      // upload
+      if (!ready) {
+        sendPopup("device is not\nconnected", YELLOW);
+      } else {
+        uploadScriptFile(currentFile);
+      }
       break;
 
     case 1:
@@ -510,6 +563,9 @@ void handleStoredScriptMenu(const Keyboard_Class::KeysState keys) {
       break;
     }
   }
+
+  String s = (currentFile.readString()).c_str();
+  Serial.printf("%c (%d) %c (%d)", s[s.length()-2], s[s.length()-2], s[s.length()-1], s[s.length()-1]);
 }
 
 //////////////// Numworks Menu ////////////////
@@ -573,6 +629,7 @@ void drawAllMenus() {
     break;
   
   default:
+    sendPopup("Menu does\nnot exist", RED, 2, 100);
     break;
   }
 
@@ -640,18 +697,17 @@ void handleAllMenus() {
 }
 
 void setup() {
-  /*
-  usb.onDeviceConnected([](const EspUsbHostDeviceInfo &device) { 
-    connected = true;
+  //Serial.begin(115200);
+  //delay(500);
+  //Serial.println("Serial begin");
+  usb.onDeviceConnected([](const EspUsbHostDeviceInfo &device) {
+    connected = true; ready = false;
   });
   usb.onDeviceDisconnected([](const EspUsbHostDeviceInfo &device) {
     connected = false; ready = false;
   });
-  */
+  usb.begin();
 
-  Serial.begin(115200);
-  delay(500);
-  Serial.println("Serial begin");
 
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
@@ -671,14 +727,6 @@ void setup() {
       fetchStoredScripts();
     }
   }
-
-  usb.onDeviceConnected([](const EspUsbHostDeviceInfo &device) {
-    connected = true;
-  });
-  usb.onDeviceDisconnected([](const EspUsbHostDeviceInfo &device) {
-    connected = false; ready = false;
-  });
-  // usb.begin()
 }
 
 void loop() {
@@ -686,24 +734,59 @@ void loop() {
   handleAllMenus();
   drawAllMenus();
   delay(20);
-  /*
+
   if (connected & !ready) {
     dfuSendCommand(DFU_CLEARSTATUS);
-    if (!dfuWaitState(DFUSTATE_IDLE)) Serial.println("honestly idk");
-    if (!dfuSetAltInterface(1)) {Serial.println("alt 1 not working"); return;}
+    if (!dfuWaitState(DFUSTATE_IDLE) || !dfuSetAltInterface(1)) {
+      connected = false;
+      sendPopup("Error: Numworks\nconnection failed", RED, 2);
+    }
     else {
       DFU_DEVICE_BLOCK_SIZE = dfuGetDeviceTransferSize();
       if (DFU_DEVICE_BLOCK_SIZE == 0) {
         DFU_DEVICE_BLOCK_SIZE = 240;
+        sendPopup("Error: Transfer\nsize unclear", RED);
       }
+      if (!nwLocateStorage()) {
+        connected = false;
+        sendPopup("Error: Numworks\nstorage failed", RED, 2);
+        return;
+      }
+
       ready = true;
+
+      if (!dfuRead(NW_STORAGE_ADDR, currentData, NW_STORAGE_SIZE)) {
+        sendPopup("Reading storage\ndidn't work", RED);
+        return;
+      }
+
+      std::vector<String> scriptContents;
+      std::vector<String> scriptNames;
+      std::vector<uint8_t> scriptParams;
+      size_t got;
+
+      if (!decodeNwScripts(currentData, scriptContents, scriptNames, scriptParams, got)) {
+        sendPopup("Couldn't decode scripts", RED);
+        return;
+      }
+
+      if (!encodeNwScripts(scriptContents, scriptNames, scriptParams, newData, got)) {
+        sendPopup("Couldn't encode scripts", RED);
+        return;
+      }
+
+      if (!dfuWrite(NW_STORAGE_ADDR, newData, NW_STORAGE_SIZE)) {
+        sendPopup("Writing scripts didn't work", RED);
+        return;
+      }
+
+      sendPopup("success", GREEN);
     }
   }
 
-  if (!connected && millis() - lastUSBrestart > 3000) {
+  if (!connected && millis() - lastUSBrestart > 1000) {
     usb.end();
     usb.begin();
     lastUSBrestart = millis();
   }
-  */
 }
