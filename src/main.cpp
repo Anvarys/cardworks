@@ -2,7 +2,6 @@
 #include <EspNumworksComms.h>
 #include <Arduino.h>
 #include <SD.h>
-#include <math.h>
 
 #define VERSION "0.0.1"
 
@@ -68,11 +67,13 @@ Popup currentPopup;
 uint32_t popupAppeared = 0;
 bool showPopup = false;
 
-struct Confirmation {String action; Menu returnsTo; std::function<void()> onConfirmed;};
+struct Confirmation {String action; Menu returnsTo; std::function<void()> onConfirmed; int color;};
 Confirmation confirmation;
 uint32_t confirmationAppeared = 0;
 
 void sendPopup(String content, int color, float textSize = 2, int duration = 0);
+void askForConfirmation(String action, Menu returnsTo, std::function<void()> onConfirmed, int color = RED);
+void setMenu(Menu newMenu);
 
 //////////////// SD card ////////////////
 
@@ -134,11 +135,20 @@ String prettySize(size_t size) {
 
 //////////////// Numworks comms ////////////////
 
+int find(const std::vector<String>& vec, const String& value) {
+    for (int i = 0; i < vec.size(); i++) {
+      if (value == vec[i]) return i;
+    }
+    return -1;
+}
+
 bool uploadScriptFile(File file) {
   std::vector<String> scriptContents;
   std::vector<String> scriptNames;
   std::vector<uint8_t> scriptParams;
   size_t got;
+
+  const char* filename = file.name();
 
   if (!dfuRead(NW_STORAGE_ADDR, currentData, NW_STORAGE_SIZE)) {
     sendPopup("Error: Reading\ndata failed", RED);
@@ -150,30 +160,42 @@ bool uploadScriptFile(File file) {
     return false;
   }
 
-  scriptNames.push_back(file.name());
-  scriptContents.push_back(file.readString());
-  scriptParams.push_back(0x00);
+  auto after = [&]() {
+    scriptNames.push_back(filename);
+    scriptContents.push_back(file.readString());
+    scriptParams.push_back(0x00);
 
-  size_t need;
+    size_t need;
 
-  if (!encodeNwScripts(scriptContents, scriptNames, scriptParams, newData, need)) {
-    sendPopup("Error: Encoding\nscripts failed", RED);
+    if (!encodeNwScripts(scriptContents, scriptNames, scriptParams, newData, need)) {
+      sendPopup("Error: Encoding\nscripts failed", RED);
+      return false;
+    }
+
+    if (need > NW_STORAGE_SIZE) {
+      sendPopup("Need "+prettySize(need-NW_STORAGE_SIZE)+"\nmore storage", RED);
+      return false;
+    }
+
+    if (!dfuWrite(NW_STORAGE_ADDR, newData, NW_STORAGE_SIZE)) {
+      sendPopup("Error: Writing\ndata failed", RED);
+      return false;
+    }
+
+    sendPopup("Uploaded\n"+String(filename), GREEN);
+    return true;
+  };
+
+  int scriptId = find(scriptNames, filename) != -1;
+  if (scriptId != -1) {
+    askForConfirmation("Script already\nexists, overwrite?", MENU_STORED_SCRIPTS, [&]() {
+      deleteScript(scriptContents, scriptNames, scriptParams, scriptId);
+      after();
+    }, YELLOW);
     return false;
   }
 
-  if (need > NW_STORAGE_SIZE) {
-    sendPopup("Need "+prettySize(need-NW_STORAGE_SIZE)+"\nmore storage", RED);
-    return false;
-  }
-
-  if (!dfuWrite(NW_STORAGE_ADDR, newData, NW_STORAGE_SIZE)) {
-    sendPopup("Error: Writing\ndata failed", RED);
-    return false;
-  }
-
-  sendPopup("Uploaded\n"+String(file.name()), GREEN);
-
-  return true;
+  return after();
 }
 
 //////////////// Rendering ////////////////
@@ -304,8 +326,8 @@ void drawPopup() {
 const char* confirmationMenuNames[] = {"No", "Yes"};
 const int confirmationMenuChoices = 2;
 
-void askForConfirmation(String action, Menu returnsTo, std::function<void()> onConfirmed) {
-  confirmation = {action, returnsTo, onConfirmed};
+void askForConfirmation(String action, Menu returnsTo, std::function<void()> onConfirmed, int color) {
+  confirmation = {action, returnsTo, onConfirmed, color};
   setMenu(MENU_CONFIRMATION);
 }
 
@@ -331,7 +353,7 @@ void drawConfirmationMenu() {
   uint8_t line = 0;
   uint8_t charId = 0;
 
-  canvas.setTextColor(RED);
+  canvas.setTextColor(confirmation.color);
 
   for (const char c : confirmation.action) {
     canvas.setCursor((240-lineLengths[line]*charWidth)/2+charId*charWidth, 8+line*(charHeight+4));
@@ -538,7 +560,9 @@ void handleStoredScriptMenu(const Keyboard_Class::KeysState keys) {
       if (!ready) {
         sendPopup("device is not\nconnected", YELLOW);
       } else {
-        uploadScriptFile(currentFile);
+        if (uploadScriptFile(currentFile)) {
+          setMenu(MENU_STORED_SCRIPTS);
+        }
       }
       break;
 
@@ -753,8 +777,6 @@ void loop() {
         return;
       }
 
-      ready = true;
-
       if (!dfuRead(NW_STORAGE_ADDR, currentData, NW_STORAGE_SIZE)) {
         sendPopup("Reading storage\ndidn't work", RED);
         return;
@@ -780,7 +802,8 @@ void loop() {
         return;
       }
 
-      sendPopup("success", GREEN);
+      sendPopup("connected", GREEN, 3, 400);
+      ready = true;
     }
   }
 
