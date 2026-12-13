@@ -142,7 +142,7 @@ int find(const std::vector<String>& vec, const String& value) {
     return -1;
 }
 
-bool uploadScriptFile(File file) {
+bool uploadScriptFile(File file, bool overwrite = false) {
   std::vector<String> scriptContents;
   std::vector<String> scriptNames;
   std::vector<uint8_t> scriptParams;
@@ -152,50 +152,58 @@ bool uploadScriptFile(File file) {
 
   if (!dfuRead(NW_STORAGE_ADDR, currentData, NW_STORAGE_SIZE)) {
     sendPopup("Error: Reading\ndata failed", RED);
-    return false;
+    return true;
   }
 
   if (!decodeNwScripts(currentData, scriptContents, scriptNames, scriptParams, got)) {
     sendPopup("Error: Decoding\nscripts failed", RED);
-    return false;
-  }
-
-  auto after = [&]() {
-    scriptNames.push_back(filename);
-    scriptContents.push_back(file.readString());
-    scriptParams.push_back(0x00);
-
-    size_t need;
-
-    if (!encodeNwScripts(scriptContents, scriptNames, scriptParams, newData, need)) {
-      sendPopup("Error: Encoding\nscripts failed", RED);
-      return false;
-    }
-
-    if (need > NW_STORAGE_SIZE) {
-      sendPopup("Need "+prettySize(need-NW_STORAGE_SIZE)+"\nmore storage", RED);
-      return false;
-    }
-
-    if (!dfuWrite(NW_STORAGE_ADDR, newData, NW_STORAGE_SIZE)) {
-      sendPopup("Error: Writing\ndata failed", RED);
-      return false;
-    }
-
-    sendPopup("Uploaded\n"+String(filename), GREEN);
     return true;
-  };
-
-  int scriptId = find(scriptNames, filename) != -1;
-  if (scriptId != -1) {
-    askForConfirmation("Script already\nexists, overwrite?", MENU_STORED_SCRIPTS, [&]() {
-      deleteScript(scriptContents, scriptNames, scriptParams, scriptId);
-      after();
-    }, YELLOW);
-    return false;
   }
 
-  return after();
+  int scriptId = find(scriptNames, filename);
+  if (scriptId != -1) {
+
+    if (!overwrite) {
+      askForConfirmation("Script already\nexists, overwrite?", MENU_STORED_SCRIPTS, [file]() mutable {
+        uploadScriptFile(file, true);
+        setMenu(MENU_STORED_SCRIPTS);
+      }, YELLOW);
+      return false;
+    } 
+    else if (!deleteScript(scriptContents, scriptNames, scriptParams, scriptId)) {
+      sendPopup("Error: Can't\nreplace script", RED);
+      return true;
+    }
+  }
+
+  if (!file.seek(0)) {
+    sendPopup("Error: Reading\nfile failed", RED);
+    return true;
+  }
+
+  scriptNames.push_back(filename);
+  scriptContents.push_back(file.readString());
+  scriptParams.push_back(0x00);
+
+  size_t need;
+
+  if (!encodeNwScripts(scriptContents, scriptNames, scriptParams, newData, need)) {
+    sendPopup("Error: Encoding\nscripts failed", RED);
+    return true;
+  }
+
+  if (need > NW_STORAGE_SIZE) {
+    sendPopup("Need "+prettySize(need-NW_STORAGE_SIZE)+"\nmore storage", RED);
+    return true;
+  }
+
+  if (!dfuWrite(NW_STORAGE_ADDR, newData, NW_STORAGE_SIZE)) {
+    sendPopup("Error: Writing\ndata failed", RED);
+    return true;
+  }
+
+  sendPopup("Uploaded\n"+String(filename), GREEN);
+  return true;
 }
 
 //////////////// Rendering ////////////////
