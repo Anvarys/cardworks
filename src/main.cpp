@@ -2,8 +2,12 @@
 #include <EspNumworksComms.h>
 #include <Arduino.h>
 #include <SD.h>
+#include <Preferences.h>
 
-#define VERSION "0.0.1"
+Preferences prefs;
+
+#define VERSION "v0.0.1"
+#define NAME "Cardworks"
 
 //////////////// NumworksComms init ////////////////
 
@@ -52,7 +56,7 @@ enum Menu { MENU_MAIN = 0,
 
             MENU_NUMWORKS = 2, MENU_SETTING = 3, MENU_ABOUT = 4,
 
-            MENU_CONFIRMATION = 0xF0
+            MENU_CONFIRMATION = 0xF0, MENU_INPUT = 0xF1
           };
 Menu currentMenu = MENU_MAIN;
 
@@ -67,9 +71,11 @@ Popup currentPopup;
 uint32_t popupAppeared = 0;
 bool showPopup = false;
 
-struct Confirmation {String action; Menu returnsTo; std::function<void()> onConfirmed; int color;};
+struct Confirmation {String action; Menu returnsToOnCancel; std::function<void()> onConfirmed; int color;};
 Confirmation confirmation;
-uint32_t confirmationAppeared = 0;
+
+struct InputMenu {String name; String placeholder; String value; Menu returnsToOnCancel; std::function<void()> onConfirmed; std::function<bool(String)> verification; int color;};
+InputMenu inputMenu;
 
 void sendPopup(String content, int color, float textSize = 2, int duration = 0);
 void askForConfirmation(String action, Menu returnsTo, std::function<void()> onConfirmed, int color = RED);
@@ -211,6 +217,11 @@ bool uploadScriptFile(File file, bool overwrite = false) {
 int centeredTextGetX(String text) {
   int charWidth = canvas.getTextSizeX() * 6;
   return (240-text.length()*charWidth)/2;
+}
+
+int rightTextGetX(String text) {
+  int charWidth = canvas.getTextSizeX() * 6;
+  return (240-text.length()*charWidth);
 }
 
 void setMenu(Menu newMenu) {
@@ -390,17 +401,83 @@ void handleConfirmationMenu(const Keyboard_Class::KeysState keys) {
 
   if (selectClicked) {
     if (sel == 0) {
-      setMenu(confirmation.returnsTo);
+      setMenu(confirmation.returnsToOnCancel);
     } else {
       confirmation.onConfirmed();
     }
   }
 }
 
+//////////////// Input menu ////////////////
+
+const char* inputMenuNames[] = {"[enter] Confirm", "  [esc] Cancel "};
+const int inputMenuChoices = 2;
+
+bool inputAny(String name) {
+  return true;
+}
+
+bool inputPythonScript(String name) {
+  return name.endsWith(".py");
+}
+
+void askForInput(String name, String placeholder, String value, Menu returnsToOnCancel, std::function<void()> onConfirmed, std::function<bool(String)> verification = inputAny, int color = CYAN) {
+  inputMenu = {name, placeholder, value, returnsToOnCancel, onConfirmed, verification, color};
+  setMenu(MENU_INPUT);
+}
+
+void drawInputMenu() {
+  int charWidth = canvas.getTextSizeX() * 6;
+  int charHeight = canvas.getTextSizeY() * 8;
+
+  std::vector<uint8_t> lineLengths;
+  uint8_t current = 0;
+  uint8_t lines = 0;
+  for (const char c : inputMenu.name) {
+    if (c == '\n') {
+      lineLengths.push_back(current);
+      lines ++;
+      current = 0;
+    } 
+    else {
+      current++;
+    }
+  }
+  lineLengths.push_back(current);
+
+  uint8_t line = 0;
+  uint8_t charId = 0;
+
+  canvas.setTextColor(WHITE);
+
+  for (const char c : inputMenu.name) {
+    canvas.setCursor((240-lineLengths[line]*charWidth)/2+charId*charWidth, 8+line*(charHeight+4));
+
+    if (c == '\n') {
+      line++;
+      charId = 0;
+    } else {
+      canvas.print(c);
+      charId++;
+    }
+  }
+
+  canvas.drawRect(16, (135-charHeight)/2-2, 208, charHeight + 4, inputMenu.color);
+  canvas.setTextColor(inputMenu.color);
+  canvas.setCursor(18, (135-charHeight)/2);
+  canvas.print(inputMenu.value);
+
+  canvas.setTextColor(DARKGREY);
+  for (int i = 0; i < confirmationMenuChoices; i++) {
+    canvas.setCursor(centeredTextGetX(inputMenuNames[i]), 90+i*(charHeight+8));
+    canvas.printf(inputMenuNames[i]);
+  }
+}
+
 //////////////// Main menu ////////////////
 
-const char* mainMenuNames[] = {"Storage", "Numworks", "Settings", "About"};
-const int mainMenuChoices = 4;
+const char* mainMenuNames[] = {"Storage", "Numworks", "Settings"};
+const int mainMenuChoices = 3;
 
 void drawMainMenu() {
   for (int i = 0; i < mainMenuChoices; i++) {
@@ -409,9 +486,21 @@ void drawMainMenu() {
     } else {
       canvas.setTextColor(i == sel ? CYAN : WHITE);
     }
-    canvas.setCursor(8, 8 + i * 24);
+    canvas.setCursor(8, 48 + i * 24);
     canvas.printf("%s %s", i == sel ? ">" : " ", mainMenuNames[i]);
   }
+
+  canvas.setCursor(centeredTextGetX(NAME), 4);
+  canvas.setTextColor(GREEN);
+  canvas.print(NAME);
+
+  canvas.setTextSize(1);
+  canvas.setCursor(rightTextGetX(VERSION)-6, 12);
+  canvas.print(VERSION);
+
+  canvas.setCursor(centeredTextGetX("by Anvar"), 22);
+  canvas.setTextColor(VIOLET);
+  canvas.print("by Anvar");
 }
 
 void handleMainMenu(const Keyboard_Class::KeysState keys) {
@@ -439,9 +528,14 @@ const int storageMenuChoices = 3;
 void drawStorageMenu() {
   for (int i = 0; i < storageMenuChoices; i++) {
     canvas.setTextColor(i == sel ? CYAN : WHITE);
-    canvas.setCursor(8, 8 + i * 24);
+    canvas.setCursor(8, 52 + i * 24);
     canvas.printf("%s %s", i == sel ? ">" : " ", storageMenuNames[i]);
   }
+
+  canvas.setTextSize(2);
+  canvas.setCursor(centeredTextGetX("Storage"), 18);
+  canvas.setTextColor(VIOLET);
+  canvas.print("Storage");
 }
 
 void handleStorageMenu(const Keyboard_Class::KeysState keys) {
@@ -579,7 +673,9 @@ void handleStoredScriptMenu(const Keyboard_Class::KeysState keys) {
       break;
     
     case 2:
-      // rename
+      askForInput("Enter a new\nname for the file", "script.py", currentFile.name(), MENU_STORED_SCRIPTS, []() {
+
+      }, inputPythonScript, GREEN);
       break;
 
     case 3:
@@ -608,9 +704,13 @@ const int numworksMenuChoices = 4;
 void drawNumworksMenu() {
   for (int i = 0; i < numworksMenuChoices; i++) {
     canvas.setTextColor(i == sel ? CYAN : WHITE);
-    canvas.setCursor(8, 8 + i * 24);
+    canvas.setCursor(8, 32 + i * 24);
     canvas.printf("%s %s", i == sel ? ">" : " ", numworksMenuNames[i]);
   }
+
+  canvas.setTextColor(VIOLET);
+  canvas.setCursor(centeredTextGetX("Numworks"), 4);
+  canvas.print("Numworks");
 }
 
 void handleNumworksMenu(const Keyboard_Class::KeysState keys) {
@@ -658,6 +758,10 @@ void drawAllMenus() {
 
   case MENU_CONFIRMATION:
     drawConfirmationMenu();
+    break;
+  
+  case MENU_INPUT:
+    drawInputMenu();
     break;
   
   default:
@@ -729,17 +833,13 @@ void handleAllMenus() {
 }
 
 void setup() {
-  //Serial.begin(115200);
-  //delay(500);
-  //Serial.println("Serial begin");
   usb.onDeviceConnected([](const EspUsbHostDeviceInfo &device) {
     connected = true; ready = false;
   });
   usb.onDeviceDisconnected([](const EspUsbHostDeviceInfo &device) {
     connected = false; ready = false;
   });
-  usb.begin();
-
+  //usb.begin();
 
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
@@ -767,7 +867,7 @@ void loop() {
   drawAllMenus();
   delay(20);
 
-  if (connected & !ready) {
+  if (connected && !ready) {
     dfuSendCommand(DFU_CLEARSTATUS);
     if (!dfuWaitState(DFUSTATE_IDLE) || !dfuSetAltInterface(1)) {
       connected = false;
@@ -815,7 +915,7 @@ void loop() {
     }
   }
 
-  if (!connected && millis() - lastUSBrestart > 1000) {
+  if (false && !connected && millis() - lastUSBrestart > 1000) {
     usb.end();
     usb.begin();
     lastUSBrestart = millis();
